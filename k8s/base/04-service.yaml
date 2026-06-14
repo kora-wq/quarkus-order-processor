@@ -1,0 +1,51 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-processor
+  namespace: order-processor
+  labels:
+    app.kubernetes.io/name: order-processor
+    app.kubernetes.io/component: service
+    app.kubernetes.io/part-of: order-processor
+  annotations:
+    # AWS NLB annotation — enables internal Network Load Balancer when this
+    # Service is of type LoadBalancer. For internal cluster traffic, keep
+    # type: ClusterIP and expose via an Ingress or API Gateway instead.
+    service.beta.kubernetes.io/aws-load-balancer-type: "external"
+    service.beta.kubernetes.io/aws-load-balancer-scheme: "internal"
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip"
+spec:
+  # ClusterIP is the recommended default — place an ALB Ingress or AWS API
+  # Gateway in front for external access. Swap to LoadBalancer only if you
+  # need a dedicated NLB per service.
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: order-processor
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+  # Session affinity is intentionally None: the app is stateless and benefits
+  # from even load distribution across replicas.
+  sessionAffinity: None
+---
+# ── Headless service for direct pod DNS (useful for debugging / gRPC) ─────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-processor-headless
+  namespace: order-processor
+  labels:
+    app.kubernetes.io/name: order-processor
+    app.kubernetes.io/component: headless-service
+    app.kubernetes.io/part-of: order-processor
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: order-processor
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP

@@ -1,0 +1,66 @@
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: order-processor
+  namespace: order-processor
+  labels:
+    app.kubernetes.io/name: order-processor
+    app.kubernetes.io/component: autoscaler
+    app.kubernetes.io/part-of: order-processor
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: order-processor
+
+  # ── Replica bounds ────────────────────────────────────────────────────────────
+  # minReplicas ≥ 2 ensures high availability across AZs at all times.
+  minReplicas: 2
+  maxReplicas: 20
+
+  # ── Scaling metrics ───────────────────────────────────────────────────────────
+  metrics:
+    # Scale on CPU: target 65 % utilisation per pod.
+    # Lower than a typical 80 % target because the app also runs a blocking
+    # SQS-poll loop on virtual threads, which can spike CPU momentarily.
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 65
+
+    # Scale on memory: target 70 % of the 512 Mi limit (≈ 358 Mi).
+    # Quarkus JVM heap is bounded by MaxRAMPercentage=70; sustained high
+    # memory usage indicates load accumulation.
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 70
+
+  # ── Scaling behaviour ─────────────────────────────────────────────────────────
+  behavior:
+    scaleUp:
+      # React quickly to traffic spikes: allow adding up to 4 pods every 60 s,
+      # or doubling the current count — whichever is larger.
+      stabilizationWindowSeconds: 30
+      policies:
+        - type: Pods
+          value: 4
+          periodSeconds: 60
+        - type: Percent
+          value: 100
+          periodSeconds: 60
+      selectPolicy: Max
+
+    scaleDown:
+      # Scale down conservatively: wait 5 minutes of sustained low load,
+      # then remove at most 1 pod per minute to avoid oscillation.
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
+      selectPolicy: Min

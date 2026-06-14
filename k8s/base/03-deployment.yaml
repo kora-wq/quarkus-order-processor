@@ -1,0 +1,191 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-processor
+  namespace: order-processor
+  labels:
+    app.kubernetes.io/name: order-processor
+    app.kubernetes.io/version: "1.0.0"
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: order-processor
+    app.kubernetes.io/managed-by: kustomize
+  annotations:
+    # Trigger a rollout whenever the ConfigMap content changes.
+    # Update this hash in CI after running `kubectl create configmap --dry-run -o yaml | sha256sum`.
+    configmap/checksum: "REPLACE_WITH_CONFIGMAP_HASH"
+spec:
+  # Base replica count — the HPA takes over once it is deployed.
+  replicas: 2
+
+  # Allow at most 1 unavailable pod during a rolling update.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0        # zero-downtime rollout
+
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: order-processor
+
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: order-processor
+        app.kubernetes.io/version: "1.0.0"
+        app.kubernetes.io/component: api
+        app.kubernetes.io/part-of: order-processor
+      annotations:
+        # Prometheus scraping via annotations (if you use the Prometheus Operator,
+        # use a ServiceMonitor instead and remove these).
+        prometheus.io/scrape: "true"
+        prometheus.io/path:   "/q/metrics"
+        prometheus.io/port:   "8080"
+
+    spec:
+      serviceAccountName: order-processor
+
+      # ── Terminate gracefully: finish in-flight requests + SQS ack cycle ──────
+      # Quarkus graceful shutdown is configured in application.properties;
+      # this terminationGracePeriodSeconds must exceed that timeout.
+      terminationGracePeriodSeconds: 60
+
+      # ── Spread pods across AZs for high availability ─────────────────────────
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: order-processor
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: order-processor
+
+      # ── Prefer spreading across nodes (soft anti-affinity) ───────────────────
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: order-processor
+                topologyKey: kubernetes.io/hostname
+
+      # ── Pod-level security context (namespace enforces restricted PSS) ────────
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 185          # matches the ubi8/openjdk-21 default user
+        runAsGroup: 185
+        fsGroup: 185
+        seccompProfile:
+          type: RuntimeDefault
+
+      containers:
+        - name: order-processor
+          # Image tag is overridden per overlay via kustomize images patch.
+          image: quarkus/quarkus-order-processor-jvm:latest
+          imagePullPolicy: Always
+
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+
+          # ── Environment ─────────────────────────────────────────────────────
+          envFrom:
+            - configMapRef:
+                name: order-processor-config
+
+          # Individual overrides or secrets go here.
+          # Example — AWS account ID from a Secret:
+          # env:
+          #   - name: AWS_ACCOUNT_ID
+          #     valueFrom:
+          #       secretKeyRef:
+          #         name: order-processor-secrets
+          #         key: aws-account-id
+
+          # ── Resource limits ──────────────────────────────────────────────────
+          # Request = guaranteed allocation; limit = hard cap.
+          # JVM heap is bounded by -XX:MaxRAMPercentage=70 in JAVA_OPTS_APPEND.
+          # With 512 Mi limit → heap ≈ 358 Mi; remainder covers metaspace, threads, etc.
+          resources:
+            requests:
+              cpu:    "250m"
+              memory: "384Mi"
+            limits:
+              cpu:    "1000m"
+              memory: "512Mi"
+
+          # ── Container-level security context ────────────────────────────────
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
+          # ── Volume mounts for writable scratch space ─────────────────────────
+          # Quarkus and the JVM need a writable /tmp; the rootFS is read-only.
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: jboss-run
+              mountPath: /opt/jboss/container/java/run
+
+          # ── Startup probe ────────────────────────────────────────────────────
+          # Allows up to 60 s (12 × 5 s) for the JVM + Quarkus to warm up
+          # before liveness checks begin. Prevents premature restarts on cold start.
+          startupProbe:
+            httpGet:
+              path: /q/health/live
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            failureThreshold: 12
+            successThreshold: 1
+            timeoutSeconds: 3
+
+          # ── Liveness probe ───────────────────────────────────────────────────
+          # Restarts the container if the app becomes unresponsive.
+          # Fires only after startupProbe succeeds.
+          livenessProbe:
+            httpGet:
+              path: /q/health/live
+              port: http
+            periodSeconds: 15
+            failureThreshold: 3
+            successThreshold: 1
+            timeoutSeconds: 5
+
+          # ── Readiness probe ──────────────────────────────────────────────────
+          # Removes the pod from Service endpoints during temporary degradation
+          # (e.g. SNS throttling, brief GC pause) without restarting it.
+          readinessProbe:
+            httpGet:
+              path: /q/health/ready
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+            successThreshold: 1
+            timeoutSeconds: 5
+
+      # ── Volumes ──────────────────────────────────────────────────────────────
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+        - name: jboss-run
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+
+      # ── Image pull secrets (if using a private ECR repo via pull-through cache)
+      # imagePullSecrets:
+      #   - name: ecr-pull-secret

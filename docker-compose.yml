@@ -1,0 +1,79 @@
+services:
+
+  # ── LocalStack — SNS + SQS ──────────────────────────────────────────────────
+  localstack:
+    image: localstack/localstack:3.7.2
+    container_name: order-processor-localstack
+    ports:
+      - "4566:4566"
+    environment:
+      SERVICES: sns,sqs
+      DEFAULT_REGION: us-east-1
+      DEBUG: "0"
+    volumes:
+      - ./localstack/init:/etc/localstack/init/ready.d
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:4566/_localstack/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # ── Quarkus Order Processor ─────────────────────────────────────────────────
+  order-processor:
+    image: quarkus/quarkus-order-processor-jvm
+    build:
+      context: .
+      dockerfile: src/main/docker/Dockerfile.jvm
+    container_name: order-processor-app
+    ports:
+      - "8080:8080"
+    environment:
+      # Quarkus profile — loads application-localstack.properties overrides
+      QUARKUS_PROFILE: localstack
+
+      # AWS endpoint — points to the LocalStack container on the shared Docker network
+      QUARKUS_SNS_ENDPOINT_OVERRIDE: http://localstack:4566
+      QUARKUS_SQS_ENDPOINT_OVERRIDE: http://localstack:4566
+      QUARKUS_SNS_AWS_REGION: us-east-1
+      QUARKUS_SQS_AWS_REGION: us-east-1
+      QUARKUS_SNS_AWS_CREDENTIALS_TYPE: static
+      QUARKUS_SNS_AWS_CREDENTIALS_STATIC_PROVIDER_ACCESS_KEY_ID: test
+      QUARKUS_SNS_AWS_CREDENTIALS_STATIC_PROVIDER_SECRET_ACCESS_KEY: test
+      QUARKUS_SQS_AWS_CREDENTIALS_TYPE: static
+      QUARKUS_SQS_AWS_CREDENTIALS_STATIC_PROVIDER_ACCESS_KEY_ID: test
+      QUARKUS_SQS_AWS_CREDENTIALS_STATIC_PROVIDER_SECRET_ACCESS_KEY: test
+
+      # Devservices disabled — we supply real endpoints above
+      QUARKUS_SNS_DEVSERVICES_ENABLED: "false"
+      QUARKUS_SQS_DEVSERVICES_ENABLED: "false"
+
+      # Enable the SQS polling consumer
+      ORDER_MESSAGING_CONSUMER_ENABLED: "true"
+
+      # OpenTelemetry — log-only in compose mode
+      QUARKUS_OTEL_EXPORTER_OTLP_ENDPOINT: ""
+      QUARKUS_OTEL_SDK_DISABLED: "true"
+    depends_on:
+      localstack:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/q/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  # ── Optional: Prometheus scraping metrics ───────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: order-processor-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    profiles:
+      - observability
+    depends_on:
+      order-processor:
+        condition: service_healthy
