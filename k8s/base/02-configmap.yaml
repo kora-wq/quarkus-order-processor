@@ -1,0 +1,55 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: order-processor-config
+  namespace: order-processor
+  labels:
+    app.kubernetes.io/name: order-processor
+    app.kubernetes.io/component: config
+    app.kubernetes.io/part-of: order-processor
+data:
+  # ── Quarkus runtime ──────────────────────────────────────────────────────────
+  QUARKUS_PROFILE: prod
+  QUARKUS_HTTP_PORT: "8080"
+
+  # ── AWS — region and SDK configuration ──────────────────────────────────────
+  # No endpoint overrides: the app talks to real AWS endpoints.
+  # Credentials are provided automatically via IRSA (projected service account token).
+  QUARKUS_SNS_AWS_REGION: us-east-1
+  QUARKUS_SQS_AWS_REGION: us-east-1
+
+  # Use the default credential provider chain (picks up IRSA token automatically).
+  QUARKUS_SNS_AWS_CREDENTIALS_TYPE: default
+  QUARKUS_SQS_AWS_CREDENTIALS_TYPE: default
+
+  # Dev Services disabled in prod profile (also set in application.properties,
+  # repeated here for explicit auditability).
+  QUARKUS_SNS_DEVSERVICES_ENABLED: "false"
+  QUARKUS_SQS_DEVSERVICES_ENABLED: "false"
+
+  # ── Messaging ────────────────────────────────────────────────────────────────
+  ORDER_MESSAGING_TOPIC_NAME: order-events
+  ORDER_MESSAGING_QUEUE_NAME: order-events
+  ORDER_MESSAGING_CONSUMER_ENABLED: "true"
+
+  # ── Business rules ───────────────────────────────────────────────────────────
+  ORDER_SERVICE_MAX_NOTIONAL_VALUE: "1000000.0"
+  ORDER_SERVICE_MOCK_BALANCE_PER_USER: "500000.0"
+
+  # ── Observability ────────────────────────────────────────────────────────────
+  # OTel: point at your collector sidecar or a central endpoint.
+  # Override per-overlay (staging vs prod may use different collectors).
+  QUARKUS_OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+  QUARKUS_OTEL_RESOURCE_ATTRIBUTES: service.name=quarkus-order-processor,deployment.environment=prod
+
+  # ── JVM tuning ───────────────────────────────────────────────────────────────
+  # Additional JVM flags appended to the base image's JAVA_OPTS.
+  # -XX:MaxRAMPercentage: heap = 70 % of the container memory limit.
+  # -Djdk.tracePinnedThreads: surface virtual-thread pinning in logs.
+  JAVA_OPTS_APPEND: >-
+    -Dquarkus.http.host=0.0.0.0
+    -Djava.util.logging.manager=org.jboss.logmanager.LogManager
+    -XX:+UseContainerSupport
+    -XX:MaxRAMPercentage=70.0
+    -XX:InitialRAMPercentage=50.0
+    -Djdk.tracePinnedThreads

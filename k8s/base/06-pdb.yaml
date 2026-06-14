@@ -1,0 +1,17 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: order-processor
+  namespace: order-processor
+  labels:
+    app.kubernetes.io/name: order-processor
+    app.kubernetes.io/component: pdb
+    app.kubernetes.io/part-of: order-processor
+spec:
+  # Guarantee that at least 1 pod remains available during voluntary disruptions
+  # (node drains, cluster upgrades, etc.).
+  # With minReplicas=2 this means at most 1 pod is evicted at a time.
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: order-processor

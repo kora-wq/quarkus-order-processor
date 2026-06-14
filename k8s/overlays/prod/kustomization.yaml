@@ -1,0 +1,86 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: order-processor
+
+resources:
+  - ../../base
+
+# Pin an immutable image digest in production (never use :latest).
+# Replace the tag with a git-SHA digest from your CI pipeline:
+#   kustomize edit set image \
+#     quarkus/quarkus-order-processor-jvm=ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/kora/quarkus-order-processor:$(git rev-parse --short HEAD)
+images:
+  - name: quarkus/quarkus-order-processor-jvm
+    newName: ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/kora/quarkus-order-processor
+    newTag: REPLACE_WITH_GIT_SHA
+
+# ── Production-specific patches ───────────────────────────────────────────────
+
+patches:
+  # Production starts with 3 replicas for immediate HA across three AZs.
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: order-processor
+      spec:
+        replicas: 3
+    target:
+      kind: Deployment
+      name: order-processor
+
+  # Production HPA: scale between 3 and 20 pods.
+  - patch: |-
+      apiVersion: autoscaling/v2
+      kind: HorizontalPodAutoscaler
+      metadata:
+        name: order-processor
+      spec:
+        minReplicas: 3
+        maxReplicas: 20
+    target:
+      kind: HorizontalPodAutoscaler
+      name: order-processor
+
+  # PDB in production: guarantee 2 pods always available (not just 1).
+  - patch: |-
+      apiVersion: policy/v1
+      kind: PodDisruptionBudget
+      metadata:
+        name: order-processor
+      spec:
+        minAvailable: 2
+    target:
+      kind: PodDisruptionBudget
+      name: order-processor
+
+  # Production resource requests reflect sustained throughput expectations.
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: order-processor
+      spec:
+        template:
+          spec:
+            containers:
+              - name: order-processor
+                resources:
+                  requests:
+                    cpu: "500m"
+                    memory: "384Mi"
+                  limits:
+                    cpu: "2000m"
+                    memory: "768Mi"
+    target:
+      kind: Deployment
+      name: order-processor
+
+configMapGenerator:
+  - name: order-processor-config
+    behavior: merge
+    literals:
+      - QUARKUS_OTEL_RESOURCE_ATTRIBUTES=service.name=quarkus-order-processor,deployment.environment=prod
+      - ORDER_MESSAGING_TOPIC_NAME=order-events
+      - ORDER_MESSAGING_QUEUE_NAME=order-events

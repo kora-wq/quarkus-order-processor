@@ -1,0 +1,76 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namePrefix: staging-
+namespace: order-processor-staging
+
+resources:
+  - ../../base
+
+# Pin a specific immutable image digest for staging.
+images:
+  - name: quarkus/quarkus-order-processor-jvm
+    newName: ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/kora/quarkus-order-processor
+    newTag: staging-latest    # replaced by CI: --set images[0].newTag=$(git rev-parse --short HEAD)
+
+# ── Staging-specific patches ──────────────────────────────────────────────────
+
+patches:
+  # Fewer replicas in staging; disable the maxUnavailable=0 constraint.
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: order-processor
+      spec:
+        replicas: 1
+        strategy:
+          rollingUpdate:
+            maxUnavailable: 1
+    target:
+      kind: Deployment
+      name: order-processor
+
+  # Tighter HPA bounds for staging (no need to scale beyond 4 replicas).
+  - patch: |-
+      apiVersion: autoscaling/v2
+      kind: HorizontalPodAutoscaler
+      metadata:
+        name: order-processor
+      spec:
+        minReplicas: 1
+        maxReplicas: 4
+    target:
+      kind: HorizontalPodAutoscaler
+      name: order-processor
+
+  # Smaller resource limits in staging to reduce cost.
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: order-processor
+      spec:
+        template:
+          spec:
+            containers:
+              - name: order-processor
+                resources:
+                  requests:
+                    cpu: "100m"
+                    memory: "256Mi"
+                  limits:
+                    cpu: "500m"
+                    memory: "384Mi"
+    target:
+      kind: Deployment
+      name: order-processor
+
+configMapGenerator:
+  - name: order-processor-config
+    behavior: merge
+    literals:
+      - QUARKUS_OTEL_RESOURCE_ATTRIBUTES=service.name=quarkus-order-processor,deployment.environment=staging
+      - ORDER_MESSAGING_TOPIC_NAME=order-events-staging
+      - ORDER_MESSAGING_QUEUE_NAME=order-events-staging
+      - ORDER_SERVICE_MOCK_BALANCE_PER_USER=100000.0

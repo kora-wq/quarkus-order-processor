@@ -1,0 +1,23 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: order-processor
+
+resources:
+  - 00-namespace.yaml
+  - 01-serviceaccount.yaml
+  - 02-configmap.yaml
+  - 03-deployment.yaml
+  - 04-service.yaml
+  - 05-hpa.yaml
+  - 06-pdb.yaml
+
+# Common labels applied to every resource produced by this base.
+commonLabels:
+  app.kubernetes.io/managed-by: kustomize
+
+# Image placeholder — overlays pin a specific digest/tag via the `images` patch.
+images:
+  - name: quarkus/quarkus-order-processor-jvm
+    newName: ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/kora/quarkus-order-processor
+    newTag: latest
